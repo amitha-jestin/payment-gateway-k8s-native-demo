@@ -1,6 +1,6 @@
 # Payment Platform — Kubernetes Edition
 
-A production-shaped microservices demo using **Java 21**, **Spring Boot 3.x**, and **Spring Cloud Gateway**, running on **Kubernetes** with zero external service registries.
+A production-shaped microservices demo using **Java 21**, **Spring Boot 3.x**, and Kubernetes-native HTTP routing (Ingress), running on **Kubernetes** with zero external service registries.
 
 ---
 
@@ -13,9 +13,9 @@ A production-shaped microservices demo using **Java 21**, **Spring Boot 3.x**, a
  │   External Traffic                                              │
  │        │                                                        │
  │        ▼                                                        │
- │  ┌─────────────┐  NodePort :30080                              │
- │  │ api-gateway │──────────────────────────────────────┐        │
- │  │  (1 pod)    │                                      │        │
+ │  ┌─────────────┐  Ingress (NGINX)                                │
+ │  │  Ingress    │──────────────────────────────────────┐        │
+ │  │  (path-based)|                                     │        │
  │  └──────┬──────┘                                      │        │
  │         │  http://user-service    (Kubernetes DNS)    │        │
  │         │  http://order-service                       │        │
@@ -36,7 +36,7 @@ A production-shaped microservices demo using **Java 21**, **Spring Boot 3.x**, a
  │    │ pod  2  │      │ pod  2  │      │ pod  2  │    │        │
  │    │ pod  3  │      └─────────┘      └─────────┘    │        │
  │    └─────────┘                                       │        │
- │    (3 replicas — kube-proxy load-balances these)     │        │
+ │    (replicas — kube-proxy load-balances these)      │        │
  │                                                      │        │
  └──────────────────────────────────────────────────────┘        
 ```
@@ -62,13 +62,6 @@ payment-platform-k8s/
 │
 ├── pom.xml                              ← parent POM
 │
-├── api-gateway/
-│   ├── Dockerfile
-│   ├── pom.xml
-│   └── src/main/
-│       ├── java/.../ApiGatewayApplication.java
-│       └── resources/application.yml   ← routes use http://service-name
-│
 ├── user-service/
 │   ├── Dockerfile
 │   ├── pom.xml
@@ -81,14 +74,13 @@ payment-platform-k8s/
 ├── payment-service/                     ← same structure
 │
 └── k8s/
-    ├── gateway/
-    │   └── deployment.yml              ← Deployment + NodePort Service
     ├── user-service/
     │   └── deployment.yml              ← Deployment (3 replicas) + ClusterIP
     ├── order-service/
     │   └── deployment.yml              ← Deployment (2 replicas) + ClusterIP
     └── payment-service/
         └── deployment.yml              ← Deployment (2 replicas) + ClusterIP
+    └── ingress.yml                     ← Ingress (path-based routing)
 ```
 
 ---
@@ -128,25 +120,28 @@ Building inside Minikube means the images are immediately available to the clust
 
 ```bash
 # Point your shell at Minikube's Docker daemon
-eval $(minikube docker-env) or minikube docker-env | Invoke-Expression
+# (PowerShell)  minikube docker-env | Invoke-Expression
+# (cmd.exe)    FOR /f "tokens=*" %i IN ('minikube docker-env --shell bash') DO @%i
 
-# Build all four images
-docker build -f api-gateway/Dockerfile -t payment-platform/api-gateway:1.0.0 .
+# Build the three service images
 docker build -f user-service/Dockerfile -t payment-platform/user-service:1.0.0 .
 docker build -f order-service/Dockerfile -t payment-platform/order-service:1.0.0 .
 docker build -f payment-service/Dockerfile -t payment-platform/payment-service:1.0.0 .
 
 # Verify
-docker images | grep payment-platform
+docker images | findstr payment-platform
 ```
 
 ### 4. Deploy to Kubernetes
 
 ```bash
+# Enable an ingress controller (minikube example)
+minikube addons enable ingress
+
 kubectl apply -f k8s/user-service/deployment.yml
 kubectl apply -f k8s/order-service/deployment.yml
 kubectl apply -f k8s/payment-service/deployment.yml
-kubectl apply -f k8s/gateway/deployment.yml
+kubectl apply -f k8s/ingress.yml
 ```
 
 ### 5. Wait for all pods to be Ready
@@ -158,7 +153,6 @@ kubectl get pods -w
 Expected output (wait until all show `Running`):
 ```
 NAME                               READY   STATUS    RESTARTS
-api-gateway-7d9f6b-abc12           1/1     Running   0
 order-service-5c8d4f-def34         1/1     Running   0
 order-service-5c8d4f-ghi56         1/1     Running   0
 payment-service-6b7e3a-jkl78       1/1     Running   0
@@ -168,16 +162,18 @@ user-service-4a2c1d-stu34          1/1     Running   0
 user-service-4a2c1d-vwx56          1/1     Running   0
 ```
 
-### 6. Get the gateway URL
+### 6. Get the Ingress address
 
 ```bash
-minikube service api-gateway --url
-# → http://192.168.49.2:30080
-```
+# With the minikube ingress addon the controller binds to the Minikube node IP.
+minikube ip
+# Use the IP from the command above as INGRESS_IP below (or run kubectl get ingress)
+# Example (PowerShell):
+$INGRESS_IP=$(minikube ip)
+curl http://$INGRESS_IP/users
 
-Export it for the commands below:
-```bash
-export GW=$(minikube service api-gateway --url)
+# Or inspect the Ingress resource
+kubectl get ingress
 ```
 
 ---
@@ -185,23 +181,23 @@ export GW=$(minikube service api-gateway --url)
 ## Testing the Endpoints
 
 ```bash
-# All users
-curl $GW/users
+# All users (via Ingress)
+curl http://$(minikube ip)/users
 
 # Single user
-curl $GW/users/1
+curl http://$(minikube ip)/users/1
 
 # All orders
-curl $GW/orders
+curl http://$(minikube ip)/orders
 
 # Orders for user 1
-curl $GW/orders/user/1
+curl http://$(minikube ip)/orders/user/1
 
 # All payments
-curl $GW/payments
+curl http://$(minikube ip)/payments
 
 # Payment for order 101
-curl $GW/payments/order/101
+curl http://$(minikube ip)/payments/order/101
 ```
 
 ---
@@ -213,7 +209,7 @@ With 3 user-service replicas, kube-proxy distributes requests round-robin:
 
 ```bash
 for i in {1..9}; do
-  curl -s $GW/users | grep '"pod"'
+  curl -s http://$(minikube ip)/users | grep '"pod"'
 done
 ```
 
@@ -258,11 +254,8 @@ kubectl logs <pod-name>
 # Describe a Service (shows Endpoints = pod IPs)
 kubectl describe service user-service
 
-# Check gateway routes via actuator
-curl $GW/actuator/gateway/routes | jq .
-
 # Health check
-curl $GW/actuator/health
+curl http://$(minikube ip)/actuator/health
 ```
 
 ---
@@ -270,10 +263,10 @@ curl $GW/actuator/health
 ## Teardown
 
 ```bash
-kubectl delete -f k8s/gateway/deployment.yml
 kubectl delete -f k8s/user-service/deployment.yml
 kubectl delete -f k8s/order-service/deployment.yml
 kubectl delete -f k8s/payment-service/deployment.yml
+kubectl delete -f k8s/ingress.yml
 
 minikube stop
 ```
@@ -282,12 +275,11 @@ minikube stop
 
 ## Port Reference
 
-| Component       | Container Port | Service Port | External (NodePort) |
+| Component       | Container Port | Service Port | External (Ingress) |
 |-----------------|---------------|-------------|----------------------|
-| api-gateway     | 8080          | 8080        | **30080**            |
-| user-service    | 8080          | **80**      | none (ClusterIP)     |
-| order-service   | 8080          | **80**      | none (ClusterIP)     |
-| payment-service | 8080          | **80**      | none (ClusterIP)     |
+| user-service    | 8080          | **80**      | via Ingress          |
+| order-service   | 8080          | **80**      | via Ingress          |
+| payment-service | 8080          | **80**      | via Ingress          |
 
 > Note: all containers listen on **8080** but the ClusterIP Services expose port **80**.  
 > `http://user-service` (no port) resolves to port 80 → forwarded to container:8080.
@@ -298,7 +290,6 @@ minikube stop
 
 | Service         | Replicas | Reason                                  |
 |-----------------|----------|-----------------------------------------|
-| api-gateway     | 1        | Entry point; scale up for HA in prod    |
 | user-service    | **3**    | Primary demo of load balancing          |
 | order-service   | 2        | Demonstrates HA for a critical service  |
 | payment-service | 2        | Demonstrates HA for a critical service  |
@@ -309,9 +300,4 @@ minikube stop
 
 - Ingress controller (routes are kept internal via NodePort for simplicity)  
 - Service mesh (Istio / Linkerd)  
-- Persistent storage (JPA / databases)  
-- ConfigMaps / Secrets (environment config)  
-- Horizontal Pod Autoscaler  
-- Observability (Prometheus, Grafana, Zipkin)  
-
-These are standard production additions, left out to keep the focus on Kubernetes-native **service discovery** and **load balancing**.
+- Persistent storage (JPA / databases)
